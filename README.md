@@ -2,6 +2,10 @@
 
 A full-stack web application built for **SSC (Grade C & D)**, **DSSSB / Court Legal**, and **HSSC** stenography skill test preparation. StenoApp replicates official exam dictation pacing, enforces exam-grade Longest Common Subsequence (LCS) mistake scoring, and generates custom practice passages on demand with Gemini.
 
+## Live Demo
+
+[https://stenoapp.vercel.app](https://stenoapp.vercel.app)
+
 ## Key Features
 
 - **Dual Training Modes:**
