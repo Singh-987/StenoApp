@@ -7,6 +7,7 @@ import {
   speakPhrase,
   type PrefetchedAudio,
   type SpeechEngine,
+  type SpeechPlaybackControls,
 } from "@/lib/speakPhrase";
 import {
   NEURAL_VOICES,
@@ -17,6 +18,7 @@ import {
   type ExamPreset,
   type NeuralVoiceId,
   type TrainingMode,
+  type VoiceEngineMode,
   type WordToken,
 } from "@/lib/stenoConfig";
 
@@ -27,6 +29,7 @@ interface SkillTestWorkspaceProps {
   activePassageText: string;
   sourceTokens: WordToken[];
   totalDurationSeconds: number;
+  voiceEngine: VoiceEngineMode;
   selectedVoice: NeuralVoiceId;
   speakPunctuation: boolean;
   onBackToSetup: () => void;
@@ -40,6 +43,7 @@ export default function SkillTestWorkspace({
   activePassageText,
   sourceTokens,
   totalDurationSeconds,
+  voiceEngine,
   selectedVoice,
   speakPunctuation,
   onBackToSetup,
@@ -56,9 +60,13 @@ export default function SkillTestWorkspace({
   const typedTextRef = useRef<string>("");
   const pauseTimeoutRef = useRef<number | null>(null);
   const activeAbortRef = useRef<AbortController | null>(null);
+  const activeControlsRef = useRef<SpeechPlaybackControls | null>(null);
+  const pendingNextChunkIdxRef = useRef<number | null>(null);
+  const serverTtsFailedRef = useRef<boolean>(voiceEngine === "browser");
   const prefetchAbortRef = useRef<AbortController | null>(null);
   const prefetchMapRef = useRef<Map<number, Promise<PrefetchedAudio>>>(new Map());
   const isPlayingRef = useRef<boolean>(false);
+  const hasAutoSubmittedRef = useRef<boolean>(false);
   const playPhraseAtRef = useRef<(idx: number) => Promise<void>>(async () => {});
 
   const sourceWordCount = sourceTokens.length;
@@ -81,6 +89,7 @@ export default function SkillTestWorkspace({
   /** Pre-fetches a chunk into the in-memory promise cache (2-chunk look-ahead). */
   const ensurePrefetched = useCallback(
     (idx: number): Promise<PrefetchedAudio> | undefined => {
+      if (serverTtsFailedRef.current) return undefined;
       if (idx < 0 || idx >= dictationPlan.phrases.length) return undefined;
 
       const existing = prefetchMapRef.current.get(idx);
@@ -97,7 +106,7 @@ export default function SkillTestWorkspace({
         rate: dictationPlan.ttsRate,
         signal: prefetchAbortRef.current.signal,
       }).catch((err) => {
-        // Evict failed entry so a later retry or browser fallback can handle it cleanly
+        // Evict failed entry so fallback can handle it without stalling
         prefetchMapRef.current.delete(idx);
         throw err;
       });
@@ -108,9 +117,9 @@ export default function SkillTestWorkspace({
     [dictationPlan.phrases, dictationPlan.ttsRate, selectedVoice]
   );
 
-  // Immediately pre-buffer the first 3 chunks when entering Dictation Mode
+  // Immediately pre-buffer the first 3 chunks when using Cloud AI Voice
   useEffect(() => {
-    if (trainingMode !== "dictation") return;
+    if (trainingMode !== "dictation" || voiceEngine === "browser") return;
 
     const controller = new AbortController();
     prefetchAbortRef.current = controller;
@@ -124,11 +133,13 @@ export default function SkillTestWorkspace({
       controller.abort();
       map.clear();
     };
-  }, [dictationPlan.phrases.length, ensurePrefetched, trainingMode]);
+  }, [dictationPlan.phrases.length, ensurePrefetched, trainingMode, voiceEngine]);
 
   /** Stops any active audio/speech synthesis and clears inter-chunk pause timers. */
   const stopAudioPlayback = useCallback(() => {
     isPlayingRef.current = false;
+    pendingNextChunkIdxRef.current = null;
+    activeControlsRef.current = null;
     if (pauseTimeoutRef.current !== null) {
       window.clearTimeout(pauseTimeoutRef.current);
       pauseTimeoutRef.current = null;
@@ -140,8 +151,9 @@ export default function SkillTestWorkspace({
   }, []);
 
   /**
-   * Plays a sentence chunk using pre-buffered audio, triggers 2-chunk look-ahead
-   * pre-fetching, and enforces strict exam WPM timing between chunks.
+   * Plays a sentence chunk using pre-buffered audio, triggers look-ahead
+   * pre-fetching (unless server TTS already failed), and schedules a crisp
+   * examiner-like inter-chunk pause (phrase.pauseAfterMs).
    */
   const playPhraseAt = useCallback(
     async (idx: number) => {
@@ -161,12 +173,16 @@ export default function SkillTestWorkspace({
       setDictationStatus("playing");
       setTimerStarted(true);
 
-      // 2-chunk look-ahead pre-buffering while current chunk plays
-      void ensurePrefetched(idx + 1)?.catch(() => {});
-      void ensurePrefetched(idx + 2)?.catch(() => {});
+      const useBrowserDirectly = voiceEngine === "browser" || serverTtsFailedRef.current;
+
+      // Look-ahead pre-buffering while current chunk plays (skip if server TTS already failed)
+      if (!useBrowserDirectly) {
+        void ensurePrefetched(idx + 1)?.catch(() => {});
+        void ensurePrefetched(idx + 2)?.catch(() => {});
+      }
 
       const phrase = dictationPlan.phrases[idx];
-      const prefetched = ensurePrefetched(idx);
+      const prefetched = useBrowserDirectly ? undefined : ensurePrefetched(idx);
 
       try {
         const result = await speakPhrase({
@@ -176,7 +192,20 @@ export default function SkillTestWorkspace({
           wpm: selectedPreset.wpm,
           signal: controller.signal,
           prefetched,
-          onEngineSelected: (engine) => setAudioEngine(engine),
+          forceBrowserFallback: useBrowserDirectly,
+          onEngineSelected: (engine) => {
+            setAudioEngine(engine);
+            if (engine === "browser") {
+              serverTtsFailedRef.current = true;
+              prefetchAbortRef.current?.abort();
+              prefetchMapRef.current.clear();
+            }
+          },
+          onControlsReady: (controls) => {
+            if (activeAbortRef.current === controller) {
+              activeControlsRef.current = controls;
+            }
+          },
         });
 
         if (result.aborted || !isPlayingRef.current || controller.signal.aborted) {
@@ -189,16 +218,16 @@ export default function SkillTestWorkspace({
           return;
         }
 
-        // Strict WPM timing: subtract actual spoken duration from allotted chunk budget
-        const actualSpeechMs =
-          result.durationMs > 0 ? result.durationMs : phrase.estimatedSpeechMs;
-        const remainingPauseMs = Math.max(250, phrase.targetDurationMs - actualSpeechMs);
+        // Crisp examiner-like inter-chunk pause (400–1400ms standard, ~1600ms paragraph break)
+        const pauseMs = phrase.pauseAfterMs;
+        pendingNextChunkIdxRef.current = idx + 1;
 
         pauseTimeoutRef.current = window.setTimeout(() => {
+          pendingNextChunkIdxRef.current = null;
           if (isPlayingRef.current && !controller.signal.aborted) {
             void playPhraseAtRef.current(idx + 1);
           }
-        }, remainingPauseMs);
+        }, pauseMs);
       } catch {
         if (!controller.signal.aborted) {
           isPlayingRef.current = false;
@@ -214,6 +243,7 @@ export default function SkillTestWorkspace({
       selectedPreset.wpm,
       selectedVoice,
       stopAudioPlayback,
+      voiceEngine,
     ]
   );
 
@@ -230,14 +260,31 @@ export default function SkillTestWorkspace({
     }
 
     if (dictationStatus === "playing") {
-      stopAudioPlayback();
+      isPlayingRef.current = false;
+      if (pauseTimeoutRef.current !== null) {
+        window.clearTimeout(pauseTimeoutRef.current);
+        pauseTimeoutRef.current = null;
+      }
+      activeControlsRef.current?.pause();
       setDictationStatus("paused");
+    } else if (dictationStatus === "paused") {
+      if (pendingNextChunkIdxRef.current !== null) {
+        const nextIdx = pendingNextChunkIdxRef.current;
+        pendingNextChunkIdxRef.current = null;
+        void playPhraseAt(nextIdx);
+      } else if (activeControlsRef.current) {
+        isPlayingRef.current = true;
+        activeControlsRef.current.resume();
+        setDictationStatus("playing");
+      } else {
+        void playPhraseAt(currentPhraseIdx);
+      }
     } else if (dictationStatus === "completed") {
       void playPhraseAt(0);
     } else {
       void playPhraseAt(currentPhraseIdx);
     }
-  }, [currentPhraseIdx, dictationStatus, examMode, playPhraseAt, stopAudioPlayback]);
+  }, [currentPhraseIdx, dictationStatus, examMode, playPhraseAt]);
 
   /** Rewinds one sentence chunk in Practice Mode. */
   const handleRewindPhrase = useCallback(() => {
@@ -255,24 +302,24 @@ export default function SkillTestWorkspace({
 
   // Countdown timer effect — only ticks once timerStarted is true (on Play in dictation mode)
   useEffect(() => {
-    if (!timerStarted) return;
+    if (!timerStarted || secondsLeft <= 0) return;
 
     const interval = window.setInterval(() => {
-      setSecondsLeft((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(interval);
-          stopAudioPlayback();
-          onFinishTest(typedTextRef.current, true, totalDurationSeconds);
-          return 0;
-        }
-        return prev - 1;
-      });
+      setSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
     }, 1000);
 
     return () => {
       window.clearInterval(interval);
     };
-  }, [onFinishTest, stopAudioPlayback, timerStarted, totalDurationSeconds]);
+  }, [secondsLeft, timerStarted]);
+
+  // Trigger auto-submit outside the state updater so React never warns during render
+  useEffect(() => {
+    if (!timerStarted || secondsLeft !== 0 || hasAutoSubmittedRef.current) return;
+    hasAutoSubmittedRef.current = true;
+    stopAudioPlayback();
+    onFinishTest(typedTextRef.current, true, totalDurationSeconds);
+  }, [onFinishTest, secondsLeft, stopAudioPlayback, timerStarted, totalDurationSeconds]);
 
   // Cleanup audio on unmount
   useEffect(() => {

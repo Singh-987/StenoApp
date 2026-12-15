@@ -14,6 +14,7 @@ import {
   type SessionHistoryItem,
   type SourceTab,
   type TrainingMode,
+  type VoiceEngineMode,
 } from "@/lib/stenoConfig";
 import SetupScreen from "@/components/SetupScreen";
 import SkillTestWorkspace from "@/components/SkillTestWorkspace";
@@ -66,7 +67,8 @@ export default function StenoAppPage() {
   const [selectedPresetId, setSelectedPresetId] = useState<string>(EXAM_PRESETS[0].id);
   const [examMode, setExamMode] = useState<ExamMode>("practice");
 
-  // Indian English Neural TTS configuration
+  // Voice & TTS configuration (defaults to Instant Browser Voice for < 50ms playback)
+  const [voiceEngine, setVoiceEngine] = useState<VoiceEngineMode>("browser");
   const [selectedVoice, setSelectedVoice] = useState<NeuralVoiceId>("en-IN-NeerjaNeural");
   const [speakPunctuation, setSpeakPunctuation] = useState<boolean>(true);
 
@@ -211,6 +213,8 @@ export default function StenoAppPage() {
         onSelectedPresetIdChange={setSelectedPresetId}
         examMode={examMode}
         onExamModeChange={setExamMode}
+        voiceEngine={voiceEngine}
+        onVoiceEngineChange={setVoiceEngine}
         selectedVoice={selectedVoice}
         onSelectedVoiceChange={setSelectedVoice}
         speakPunctuation={speakPunctuation}
@@ -231,6 +235,7 @@ export default function StenoAppPage() {
         activePassageText={activePassageText}
         sourceTokens={sourceTokens}
         totalDurationSeconds={totalDurationSeconds}
+        voiceEngine={voiceEngine}
         selectedVoice={selectedVoice}
         speakPunctuation={speakPunctuation}
         onBackToSetup={() => setScreen("setup")}

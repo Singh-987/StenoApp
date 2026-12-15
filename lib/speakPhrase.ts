@@ -12,6 +12,11 @@ export interface PrefetchedAudio {
   engine: SpeechEngine;
 }
 
+export interface SpeechPlaybackControls {
+  pause: () => void;
+  resume: () => void;
+}
+
 export interface SpeakPhraseOptions {
   text: string;
   voice?: string;
@@ -19,7 +24,9 @@ export interface SpeakPhraseOptions {
   wpm?: number;
   signal?: AbortSignal;
   prefetched?: Promise<PrefetchedAudio> | PrefetchedAudio;
+  forceBrowserFallback?: boolean;
   onEngineSelected?: (engine: SpeechEngine) => void;
+  onControlsReady?: (controls: SpeechPlaybackControls | null) => void;
 }
 
 export interface SpeakPhraseResult {
@@ -28,38 +35,90 @@ export interface SpeakPhraseResult {
   aborted: boolean;
 }
 
-// Server allows up to 6s for Gemini + 1.5s for Edge fallback = 7.5s max
-const FETCH_TIMEOUT_MS = 8500;
+// Server caps TTS timeout at 2500ms so Cloud AI Voice fails over fast
+const FETCH_TIMEOUT_MS = 3500;
+const VOICES_READY_TIMEOUT_MS = 300;
+
+let cachedVoices: SpeechSynthesisVoice[] = [];
+
+function refreshCachedVoices(): SpeechSynthesisVoice[] {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    return [];
+  }
+  const voices = window.speechSynthesis.getVoices();
+  if (voices.length > 0) {
+    cachedVoices = voices;
+  }
+  return cachedVoices;
+}
+
+// Pre-warm browser voices immediately on module load
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+  refreshCachedVoices();
+  window.speechSynthesis.addEventListener("voiceschanged", refreshCachedVoices);
+}
 
 /**
- * Selects a gender-matched browser voice for fallback playback:
- * - Male (prabhat): en-IN male (Prabhat/Ravi/Male) -> any en- male (David/Mark/UK Male)
- * - Female (neerja): en-IN female (Neerja/Heera/Female/Google हिन्दी) -> any en- female (Zira/UK Female)
+ * Returns populated browser voices, waiting for `voiceschanged` (up to 300ms)
+ * if `getVoices()` is still empty on the very first utterance.
+ */
+function getVoicesReady(timeoutMs = VOICES_READY_TIMEOUT_MS): Promise<SpeechSynthesisVoice[]> {
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    return Promise.resolve([]);
+  }
+
+  const immediate = refreshCachedVoices();
+  if (immediate.length > 0) {
+    return Promise.resolve(immediate);
+  }
+
+  return new Promise<SpeechSynthesisVoice[]>((resolve) => {
+    let settled = false;
+
+    const finish = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      window.speechSynthesis.removeEventListener("voiceschanged", onVoicesChanged);
+      resolve(refreshCachedVoices());
+    };
+
+    const onVoicesChanged = () => {
+      if (refreshCachedVoices().length > 0) {
+        finish();
+      }
+    };
+
+    const timer = window.setTimeout(finish, timeoutMs);
+    window.speechSynthesis.addEventListener("voiceschanged", onVoicesChanged);
+  });
+}
+
+/**
+ * Strictly selects an English-only (lang starting with "en") gender-matched
+ * browser voice — never selects hi-IN (Google हिन्दी) for English dictation.
+ *
+ * Priority order:
+ * 1. Indian English (en-IN) matched by gender
+ * 2. British English (en-GB) matched by gender
+ * 3. Any remaining English (en-US / en-*) matched by gender
  */
 function pickGenderMatchedBrowserVoice(
   voices: SpeechSynthesisVoice[],
   preferredNeuralVoice?: string
 ): SpeechSynthesisVoice | null {
-  if (voices.length === 0) return null;
+  const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("en"));
+  if (enVoices.length === 0) return null;
 
   const preferMale = preferredNeuralVoice?.toLowerCase().includes("prabhat") ?? false;
-  const enVoices = voices.filter((v) => v.lang.toLowerCase().startsWith("en"));
-  const enInVoices = enVoices.filter((v) => {
-    const lang = v.lang.toLowerCase();
-    const name = v.name.toLowerCase();
-    return lang.includes("en-in") || name.includes("english (india)") || name.includes("india");
-  });
 
-  if (preferMale) {
-    const enInMale = enInVoices.find((v) => {
-      const n = v.name.toLowerCase();
-      return n.includes("prabhat") || n.includes("rishi") || n.includes("ravi") || n.includes("male");
-    });
-    if (enInMale) return enInMale;
-
-    const anyEnMale = enVoices.find((v) => {
-      const n = v.name.toLowerCase();
+  const matchesGender = (voice: SpeechSynthesisVoice): boolean => {
+    const n = voice.name.toLowerCase();
+    if (preferMale) {
       return (
+        n.includes("prabhat") ||
+        n.includes("ravi") ||
+        n.includes("rishi") ||
         n.includes("david") ||
         n.includes("mark") ||
         n.includes("george") ||
@@ -67,36 +126,29 @@ function pickGenderMatchedBrowserVoice(
         n.includes("guy") ||
         n.includes("male")
       );
-    });
-    return anyEnMale ?? null;
-  }
-
-  // Female (Neerja)
-  const enInFemale = enInVoices.find((v) => {
-    const n = v.name.toLowerCase();
+    }
     return (
       n.includes("neerja") ||
       n.includes("heera") ||
-      n.includes("female")
-    );
-  });
-  if (enInFemale) return enInFemale;
-
-  const hindiOrEnIn =
-    voices.find((v) => v.name.toLowerCase().includes("google हिन्दी")) ?? enInVoices[0];
-  if (hindiOrEnIn) return hindiOrEnIn;
-
-  const anyEnFemale = enVoices.find((v) => {
-    const n = v.name.toLowerCase();
-    return (
       n.includes("zira") ||
       n.includes("hazel") ||
       n.includes("susan") ||
       n.includes("samantha") ||
       n.includes("female")
     );
-  });
-  return anyEnFemale ?? null;
+  };
+
+  const enInVoices = enVoices.filter((v) => v.lang.toLowerCase().startsWith("en-in"));
+  const enGbVoices = enVoices.filter((v) => v.lang.toLowerCase().startsWith("en-gb"));
+
+  return (
+    enInVoices.find(matchesGender) ??
+    enGbVoices.find(matchesGender) ??
+    enVoices.find(matchesGender) ??
+    enInVoices[0] ??
+    enGbVoices[0] ??
+    enVoices[0]
+  );
 }
 
 /**
@@ -148,7 +200,8 @@ export async function prefetchPhraseAudio(options: {
 async function playAudioBlob(
   prefetched: PrefetchedAudio,
   signal?: AbortSignal,
-  onEngineSelected?: (engine: SpeechEngine) => void
+  onEngineSelected?: (engine: SpeechEngine) => void,
+  onControlsReady?: (controls: SpeechPlaybackControls | null) => void
 ): Promise<SpeakPhraseResult> {
   if (signal?.aborted) {
     return { engine: prefetched.engine, durationMs: 0, aborted: true };
@@ -157,6 +210,14 @@ async function playAudioBlob(
   const blobUrl = URL.createObjectURL(prefetched.blob);
   const audio = new Audio(blobUrl);
   onEngineSelected?.(prefetched.engine);
+  onControlsReady?.({
+    pause: () => {
+      audio.pause();
+    },
+    resume: () => {
+      void audio.play().catch(() => {});
+    },
+  });
 
   const startedAt = performance.now();
 
@@ -167,6 +228,7 @@ async function playAudioBlob(
       signal?.removeEventListener("abort", handleAbort);
       audio.onended = null;
       audio.onerror = null;
+      onControlsReady?.(null);
       URL.revokeObjectURL(blobUrl);
     };
 
@@ -217,25 +279,28 @@ async function playAudioBlob(
 }
 
 /** Final fallback playback using gender-matched browser speechSynthesis. */
-function speakWithBrowserFallback(options: SpeakPhraseOptions): Promise<SpeakPhraseResult> {
-  const { text, voice, signal, onEngineSelected } = options;
+async function speakWithBrowserFallback(options: SpeakPhraseOptions): Promise<SpeakPhraseResult> {
+  const { text, voice, wpm = 90, signal, onEngineSelected, onControlsReady } = options;
 
-  return new Promise<SpeakPhraseResult>((resolve, reject) => {
-    if (signal?.aborted) {
-      resolve({ engine: "browser", durationMs: 0, aborted: true });
-      return;
-    }
+  if (signal?.aborted) {
+    return { engine: "browser", durationMs: 0, aborted: true };
+  }
 
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-      reject(new Error("Browser speechSynthesis is unavailable"));
-      return;
-    }
+  if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+    throw new Error("Browser speechSynthesis is unavailable");
+  }
 
+  // Wait for voices to populate so even the very first utterance matches gender
+  const voices = await getVoicesReady(VOICES_READY_TIMEOUT_MS);
+  if (signal?.aborted) {
+    return { engine: "browser", durationMs: 0, aborted: true };
+  }
+
+  return await new Promise<SpeakPhraseResult>((resolve) => {
     onEngineSelected?.("browser");
     window.speechSynthesis.cancel();
 
     const utterance = new SpeechSynthesisUtterance(text);
-    const voices = window.speechSynthesis.getVoices();
     const chosenVoice = pickGenderMatchedBrowserVoice(voices, voice);
     if (chosenVoice) {
       utterance.voice = chosenVoice;
@@ -244,8 +309,17 @@ function speakWithBrowserFallback(options: SpeakPhraseOptions): Promise<SpeakPhr
       utterance.lang = "en-IN";
     }
 
-    utterance.rate = 0.95;
+    utterance.rate = Math.min(1.2, Math.max(0.7, Number((wpm / 115).toFixed(2))));
     utterance.pitch = 1;
+
+    onControlsReady?.({
+      pause: () => {
+        window.speechSynthesis.pause();
+      },
+      resume: () => {
+        window.speechSynthesis.resume();
+      },
+    });
 
     const startedAt = performance.now();
     let settled = false;
@@ -254,6 +328,7 @@ function speakWithBrowserFallback(options: SpeakPhraseOptions): Promise<SpeakPhr
       signal?.removeEventListener("abort", handleAbort);
       utterance.onend = null;
       utterance.onerror = null;
+      onControlsReady?.(null);
     };
 
     const handleAbort = () => {
@@ -305,6 +380,10 @@ export async function speakPhrase(options: SpeakPhraseOptions): Promise<SpeakPhr
     return { engine: "neural", durationMs: 0, aborted: true };
   }
 
+  if (options.forceBrowserFallback) {
+    return await speakWithBrowserFallback(options);
+  }
+
   try {
     const audioData = options.prefetched
       ? await options.prefetched
@@ -315,7 +394,12 @@ export async function speakPhrase(options: SpeakPhraseOptions): Promise<SpeakPhr
           signal: options.signal,
         });
 
-    return await playAudioBlob(audioData, options.signal, options.onEngineSelected);
+    return await playAudioBlob(
+      audioData,
+      options.signal,
+      options.onEngineSelected,
+      options.onControlsReady
+    );
   } catch {
     if (options.signal?.aborted) {
       return { engine: "neural", durationMs: 0, aborted: true };

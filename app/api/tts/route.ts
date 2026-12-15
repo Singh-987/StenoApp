@@ -2,8 +2,14 @@ import { NextRequest, NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
 import { Communicate } from "edge-tts-universal";
 
-const GEMINI_TIMEOUT_MS = 6000;
-const EDGE_TIMEOUT_MS = 1500;
+const GEMINI_TIMEOUT_MS = 2500;
+const EDGE_TIMEOUT_MS = 2500;
+
+function getTtsProvider(): "edge" | "gemini" {
+  const configured = process.env.TTS_PROVIDER?.trim().toLowerCase();
+  if (configured === "gemini") return "gemini";
+  return "edge";
+}
 
 interface TtsRequestBody {
   text?: unknown;
@@ -71,15 +77,35 @@ function wrapPcmInWav(pcmBuffer: Buffer, sampleRate = 24000, channels = 1, bitDe
   return Buffer.concat([header, pcmBuffer]);
 }
 
+function rateToPaceInstruction(rate: string): string {
+  const match = rate.match(/^([+-]?\d+)%$/);
+  const pct = match ? Number(match[1]) : 0;
+
+  if (pct <= -30) {
+    return "at a slow, deliberate dictation pace";
+  }
+  if (pct <= -16) {
+    return "at a calm, measured dictation pace";
+  }
+  if (pct <= 0) {
+    return "at a steady, moderate dictation pace";
+  }
+  return "at a brisk, clear dictation pace";
+}
+
 async function callGeminiTtsModel(
   ai: GoogleGenAI,
   model: string,
   text: string,
-  geminiVoice: "Charon" | "Kore"
+  geminiVoice: "Charon" | "Kore",
+  rate: string
 ): Promise<Buffer> {
+  const paceInstruction = rateToPaceInstruction(rate);
+  const prompt = `Say ${paceInstruction}:\n\n${text}`;
+
   const response = await ai.models.generateContent({
     model,
-    contents: text,
+    contents: prompt,
     config: {
       responseModalities: ["AUDIO"],
       speechConfig: {
@@ -118,16 +144,11 @@ async function callGeminiTtsModel(
 async function synthesizeGeminiAudio(
   text: string,
   geminiVoice: "Charon" | "Kore",
+  rate: string,
   apiKey: string
 ): Promise<Buffer> {
   const ai = new GoogleGenAI({ apiKey });
-
-  try {
-    return await callGeminiTtsModel(ai, "gemini-2.5-flash-preview-tts", text, geminiVoice);
-  } catch (primaryErr) {
-    console.error("Gemini TTS error (gemini-2.5-flash-preview-tts):", primaryErr);
-    return await callGeminiTtsModel(ai, "gemini-2.5-flash", text, geminiVoice);
-  }
+  return await callGeminiTtsModel(ai, "gemini-2.5-flash-preview-tts", text, geminiVoice, rate);
 }
 
 async function synthesizeEdgeAudio(
@@ -174,12 +195,12 @@ export async function POST(request: NextRequest) {
         ? body.rate.trim()
         : "+0%";
 
-    // Tier 1: Dedicated Gemini TTS (6s timeout) -> WAV audio
+    // Only try Gemini TTS when TTS_PROVIDER is explicitly set to "gemini"
     const apiKey = process.env.GEMINI_API_KEY?.trim();
-    if (apiKey) {
+    if (getTtsProvider() === "gemini" && apiKey) {
       try {
         const wavBuffer = await withTimeout(
-          synthesizeGeminiAudio(text, geminiVoice, apiKey),
+          synthesizeGeminiAudio(text, geminiVoice, rate, apiKey),
           GEMINI_TIMEOUT_MS,
           "Gemini TTS"
         );
@@ -196,7 +217,7 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    // Tier 2: Edge Neural TTS Fallback (1500ms timeout) -> MP3 audio
+    // Default / Fallback: Edge Neural TTS (6000ms timeout) -> MP3 audio
     try {
       const mp3Buffer = await withTimeout(
         synthesizeEdgeAudio(text, edgeVoice, rate),
@@ -212,7 +233,8 @@ export async function POST(request: NextRequest) {
         },
       });
     } catch (edgeError) {
-      console.error("Edge TTS error:", edgeError);
+      const reason = edgeError instanceof Error ? `${edgeError.name}: ${edgeError.message}` : String(edgeError);
+      console.error(`Edge TTS error (${edgeVoice}, rate=${rate}): ${reason}`, edgeError);
     }
 
     // Tier 3: Both server engines failed -> client uses gender-matched browser fallback

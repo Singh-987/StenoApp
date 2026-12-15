@@ -14,11 +14,13 @@ export interface DictationPhrase {
   ttsText: string;
   /** Number of source words in this chunk. */
   sourceWordCount: number;
+  /** Whether this chunk ends a paragraph (uses a ~1600ms break). */
+  isParagraphEnd: boolean;
   /** Exact target duration budget (ms) for this chunk at the target WPM. */
   targetDurationMs: number;
   /** Estimated TTS speaking duration (ms). */
   estimatedSpeechMs: number;
-  /** Fallback inter-chunk pause (ms) after audio finishes. */
+  /** Crisp examiner-like inter-chunk pause (ms) after audio finishes. */
   pauseAfterMs: number;
 }
 
@@ -56,10 +58,19 @@ export function wpmToEdgeTtsRate(wpm: number): string {
   return "+0%";
 }
 
+const PUNCTUATION_CUES: Record<string, string> = {
+  ",": "comma,",
+  ".": "full stop.",
+  "?": "question mark?",
+  ";": "semicolon;",
+  ":": "colon:",
+};
+
 /**
  * Formats a chunk cleanly for TTS without injecting "..." or artificial tokens.
- * When `speakPunctuation` is enabled, replaces punctuation with spoken exam cues
- * followed by natural punctuation so prosody remains smooth.
+ * When `speakPunctuation` is enabled, replaces punctuation (even when followed
+ * by closing quotes/brackets) with spoken exam cues followed by natural
+ * punctuation so prosody remains smooth.
  */
 function formatChunkForTts(
   chunkText: string,
@@ -73,25 +84,17 @@ function formatChunkForTts(
 
   const words = cleaned.split(" ").filter(Boolean);
   const converted = words.map((word) => {
-    const lower = word.toLowerCase();
-    if (ABBREVIATIONS.has(lower)) {
-      return word;
-    }
+    const match = word.match(/^(.+?)([.,?;:])(["')\]”’]*)$/);
+    if (match) {
+      const [, stem, punct, closing] = match;
+      if (ABBREVIATIONS.has(`${stem}${punct}`.toLowerCase())) {
+        return word;
+      }
 
-    if (word.endsWith(",")) {
-      return `${word.slice(0, -1)} comma,`;
-    }
-    if (word.endsWith(".")) {
-      return `${word.slice(0, -1)} full stop.`;
-    }
-    if (word.endsWith("?")) {
-      return `${word.slice(0, -1)} question mark?`;
-    }
-    if (word.endsWith(";")) {
-      return `${word.slice(0, -1)} semicolon;`;
-    }
-    if (word.endsWith(":")) {
-      return `${word.slice(0, -1)} colon:`;
+      const cue = PUNCTUATION_CUES[punct];
+      if (cue) {
+        return `${stem} ${cue}${closing}`;
+      }
     }
     return word;
   });
@@ -213,13 +216,18 @@ export function formatForExamDictation(
     const ttsWordCount = ttsText.split(/\s+/).filter(Boolean).length;
     const targetDurationMs = Math.round(((sourceWordCount / safeWpm) * 60) * 1000);
     const estimatedSpeechMs = Math.round((ttsWordCount / effectiveSpeechWps) * 1000);
-    const pauseAfterMs = Math.max(350, targetDurationMs - estimatedSpeechMs);
+    // Crisp examiner-like pause: 350ms–800ms for sentences/clauses, ~1200ms at paragraph breaks
+    const rawPauseMs = Math.round((targetDurationMs - estimatedSpeechMs) * 0.15);
+    const pauseAfterMs = entry.isParagraphEnd
+      ? 1200
+      : Math.min(800, Math.max(350, rawPauseMs));
 
     return {
       index,
       sourceText: entry.sourceText,
       ttsText,
       sourceWordCount,
+      isParagraphEnd: entry.isParagraphEnd,
       targetDurationMs,
       estimatedSpeechMs,
       pauseAfterMs,

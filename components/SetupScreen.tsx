@@ -17,6 +17,7 @@ import {
   type SessionHistoryItem,
   type SourceTab,
   type TrainingMode,
+  type VoiceEngineMode,
 } from "@/lib/stenoConfig";
 
 interface SetupScreenProps {
@@ -37,6 +38,8 @@ interface SetupScreenProps {
   onSelectedPresetIdChange: (id: string) => void;
   examMode: ExamMode;
   onExamModeChange: (mode: ExamMode) => void;
+  voiceEngine: VoiceEngineMode;
+  onVoiceEngineChange: (engine: VoiceEngineMode) => void;
   selectedVoice: NeuralVoiceId;
   onSelectedVoiceChange: (voice: NeuralVoiceId) => void;
   speakPunctuation: boolean;
@@ -64,6 +67,8 @@ export default function SetupScreen({
   onSelectedPresetIdChange,
   examMode,
   onExamModeChange,
+  voiceEngine,
+  onVoiceEngineChange,
   selectedVoice,
   onSelectedVoiceChange,
   speakPunctuation,
@@ -82,6 +87,7 @@ export default function SetupScreen({
   const [aiDurationMins, setAiDurationMins] = useState<2 | 5 | 10>(5);
   const [aiTopic, setAiTopic] = useState<string>("");
   const [isGeneratingPassage, setIsGeneratingPassage] = useState<boolean>(false);
+  const [aiSource, setAiSource] = useState<"gemini" | "fallback" | null>(null);
   const [aiError, setAiError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -110,6 +116,7 @@ export default function SetupScreen({
         rate: wpmToEdgeTtsRate(selectedPreset.wpm),
         wpm: selectedPreset.wpm,
         signal: controller.signal,
+        forceBrowserFallback: voiceEngine === "browser",
         onEngineSelected: (engine) => setPreviewEngine(engine),
       });
     } catch {
@@ -126,7 +133,11 @@ export default function SetupScreen({
 
   const handleGeneratePassage = async () => {
     setAiError(null);
+    setAiSource(null);
     setIsGeneratingPassage(true);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
 
     try {
       const response = await fetch("/api/generate-passage", {
@@ -138,17 +149,29 @@ export default function SetupScreen({
           durationMinutes: aiDurationMins,
           topic: aiTopic,
         }),
+        signal: controller.signal,
       });
 
-      const data = (await response.json()) as { passage?: string; wordCount?: number; error?: string };
+      const data = (await response.json()) as {
+        passage?: string;
+        wordCount?: number;
+        source?: "gemini" | "fallback";
+        error?: string;
+      };
       if (!response.ok || !data.passage) {
         throw new Error(data.error || "Failed to generate passage.");
       }
 
+      setAiSource(data.source ?? "gemini");
       onAiPassageTextChange(data.passage);
     } catch (err) {
-      setAiError(err instanceof Error ? err.message : "Failed to generate passage.");
+      if (err instanceof DOMException && err.name === "AbortError") {
+        setAiError("Passage generation timed out after 15 seconds. Please try again.");
+      } else {
+        setAiError(err instanceof Error ? err.message : "Failed to generate passage.");
+      }
     } finally {
+      window.clearTimeout(timeoutId);
       setIsGeneratingPassage(false);
     }
   };
@@ -372,7 +395,11 @@ export default function SetupScreen({
               {aiPassageText.trim() && (
                 <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/5 p-3.5 space-y-1.5">
                   <div className="flex items-center justify-between text-xs font-medium text-emerald-300">
-                    <span>AI Passage Ready</span>
+                    <span>
+                      {aiSource === "fallback"
+                        ? "Offline Exam Passage Ready (Gemini busy)"
+                        : "AI Passage Ready"}
+                    </span>
                     <span className="font-mono">{aiWordCount} words</span>
                   </div>
                   <p className="text-xs text-slate-300 line-clamp-3 leading-relaxed">
@@ -455,23 +482,62 @@ export default function SetupScreen({
               </div>
             </section>
 
-            {/* 5. Indian English Neural Voice & Exam Punctuation Cues */}
+            {/* 5. Voice Settings & Exam Punctuation Cues */}
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="setup-neural-voice" className="block text-sm font-medium text-slate-200">
-                  5. Indian English Neural Voice (en-IN)
+                  5. Voice Settings
                 </label>
                 {previewEngine && (
                   <span
                     className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium border ${
                       previewEngine === "neural"
                         ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
-                        : "bg-amber-500/10 border-amber-500/30 text-amber-300"
+                        : "bg-sky-500/10 border-sky-500/30 text-sky-300"
                     }`}
                   >
-                    {previewEngine === "neural" ? "Neural Audio Active" : "Indian Browser Fallback"}
+                    {previewEngine === "neural" ? "Cloud AI Audio Active" : "Instant Browser Voice Active"}
                   </span>
                 )}
+              </div>
+
+              {/* Voice Engine Toggle */}
+              <div className="grid sm:grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onVoiceEngineChange("browser");
+                    setPreviewEngine(null);
+                  }}
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
+                    voiceEngine === "browser"
+                      ? "border-emerald-500 bg-emerald-500/10 text-white"
+                      : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="text-xs font-semibold">Instant Browser Voice (Recommended)</div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Starts in &lt; 50ms with zero network stalls after full stops.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    onVoiceEngineChange("cloud");
+                    setPreviewEngine(null);
+                  }}
+                  className={`rounded-xl border px-3.5 py-2.5 text-left transition cursor-pointer ${
+                    voiceEngine === "cloud"
+                      ? "border-indigo-500 bg-indigo-500/10 text-white"
+                      : "border-slate-800 bg-slate-950/60 text-slate-300 hover:border-slate-700"
+                  }`}
+                >
+                  <div className="text-xs font-semibold">Cloud AI Voice</div>
+                  <p className="mt-0.5 text-[11px] text-slate-400">
+                    Uses /api/tts neural audio (2.5s timeout, auto-fallback).
+                  </p>
+                </button>
               </div>
 
               <div className="flex flex-wrap items-center gap-2.5">

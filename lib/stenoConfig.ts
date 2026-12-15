@@ -8,6 +8,7 @@ export type TrainingMode = "dictation" | "typing";
 export type ExamMode = "practice" | "strict";
 export type DictationStatus = "idle" | "playing" | "paused" | "completed";
 export type NeuralVoiceId = "en-IN-NeerjaNeural" | "en-IN-PrabhatNeural";
+export type VoiceEngineMode = "browser" | "cloud";
 export type AiExamStyle = "ssc-parliamentary" | "court-legal" | "departmental-editorial";
 
 export interface SessionHistoryItem {

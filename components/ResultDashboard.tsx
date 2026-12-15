@@ -18,7 +18,7 @@ function renderDiffToken(token: DiffToken, idx: number) {
     case "exact":
       return (
         <span key={idx} className="text-slate-200">
-          {token.typed}{" "}
+          {token.typed}
         </span>
       );
 
@@ -292,7 +292,7 @@ export default function ResultDashboard({
 
           <div className="max-h-80 overflow-y-auto rounded-xl border border-slate-800 bg-slate-950 p-5 text-sm font-mono leading-loose">
             {result.tokens.length > 0 ? (
-              <div className="flex flex-wrap items-baseline gap-y-1">
+              <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-1">
                 {result.tokens.map((token, idx) => renderDiffToken(token, idx))}
               </div>
             ) : (
