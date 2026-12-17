@@ -19,9 +19,13 @@ export interface SessionHistoryItem {
   netWpm: number;
   errorPercent: number;
   passed: boolean;
+  scoringScope?: "attempted" | "full";
 }
 
 export const HISTORY_STORAGE_KEY = "stenoapp_session_history_v1";
+
+export const SPEED_PRESET_OPTIONS = [40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 100, 110, 120] as const;
+export const DURATION_QUICK_OPTIONS = [1, 2, 3, 5, 10] as const;
 
 export interface NeuralVoiceOption {
   id: NeuralVoiceId;
@@ -83,6 +87,15 @@ export function countWords(text: string): number {
   return trimmed.split(/\s+/).length;
 }
 
+/** Truncates a passage cleanly to at most `maxWords` whitespace-delimited words. */
+export function truncatePassageToWordCount(text: string, maxWords: number): string {
+  const trimmed = text.trim();
+  if (!trimmed || maxWords <= 0) return "";
+  const words = trimmed.split(/\s+/);
+  if (words.length <= maxWords) return trimmed;
+  return words.slice(0, maxWords).join(" ");
+}
+
 /** Tokenizes text into words with their starting character offsets. */
 export function tokenizeWithOffsets(text: string): WordToken[] {
   const tokens: WordToken[] = [];
@@ -100,7 +113,8 @@ export function tokenizeWithOffsets(text: string): WordToken[] {
  */
 export function calculateTotalTestSeconds(wordCount: number, targetWpm: number): number {
   const safeWords = Math.max(1, wordCount);
-  const dictationSeconds = Math.ceil((safeWords / targetWpm) * 60);
+  const safeWpm = Math.max(20, targetWpm);
+  const dictationSeconds = Math.ceil((safeWords / safeWpm) * 60);
   const transcriptionBufferSeconds = Math.max(120, Math.ceil(dictationSeconds * 2.5));
   return dictationSeconds + transcriptionBufferSeconds;
 }

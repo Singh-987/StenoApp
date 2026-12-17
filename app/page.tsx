@@ -2,12 +2,13 @@
 
 import React, { useCallback, useMemo, useState, useSyncExternalStore } from "react";
 import { PASSAGES, type Passage } from "@/data/passages";
-import { evaluateTranscript } from "@/lib/diffEngine";
+import { evaluateTranscriptDual } from "@/lib/diffEngine";
 import {
   EXAM_PRESETS,
   HISTORY_STORAGE_KEY,
   calculateTotalTestSeconds,
   tokenizeWithOffsets,
+  truncatePassageToWordCount,
   type ExamMode,
   type NeuralVoiceId,
   type ScreenState,
@@ -65,6 +66,9 @@ export default function StenoAppPage() {
   const [customText, setCustomText] = useState<string>("");
   const [aiPassageText, setAiPassageText] = useState<string>("");
   const [selectedPresetId, setSelectedPresetId] = useState<string>(EXAM_PRESETS[0].id);
+  const [targetWpm, setTargetWpm] = useState<number>(EXAM_PRESETS[0].wpm);
+  const [durationMinutes, setDurationMinutes] = useState<number>(5);
+  const [truncateDictationToTimer, setTruncateDictationToTimer] = useState<boolean>(true);
   const [examMode, setExamMode] = useState<ExamMode>("practice");
 
   // Voice & TTS configuration (defaults to Instant Browser Voice for < 50ms playback)
@@ -90,6 +94,14 @@ export default function StenoAppPage() {
     [selectedPresetId]
   );
 
+  const handleSelectPreset = useCallback((id: string) => {
+    setSelectedPresetId(id);
+    const preset = EXAM_PRESETS.find((p) => p.id === id);
+    if (preset) {
+      setTargetWpm(preset.wpm);
+    }
+  }, []);
+
   const selectedSamplePassage: Passage = useMemo(
     () => PASSAGES.find((p) => p.id === selectedPassageId) ?? PASSAGES[0],
     [selectedPassageId]
@@ -110,42 +122,73 @@ export default function StenoAppPage() {
     [activePassageText]
   );
 
-  const evaluationResult = useMemo(() => {
+  // Effective passage used during test (truncated to timer word limit in Dictation Mode if enabled)
+  const effectiveTestPassageText = useMemo(() => {
+    if (trainingMode !== "dictation" || !truncateDictationToTimer) {
+      return activePassageText;
+    }
+    const maxWords = Math.max(10, Math.round(durationMinutes * targetWpm));
+    return truncatePassageToWordCount(activePassageText, maxWords);
+  }, [activePassageText, durationMinutes, targetWpm, trainingMode, truncateDictationToTimer]);
+
+  const effectiveTestTokens = useMemo(
+    () => tokenizeWithOffsets(effectiveTestPassageText),
+    [effectiveTestPassageText]
+  );
+
+  const dualEvaluationResult = useMemo(() => {
     if (screen !== "result") return null;
-    return evaluateTranscript({
-      expectedText: activePassageText,
+    return evaluateTranscriptDual({
+      expectedText: effectiveTestPassageText,
       typedText: submittedText,
       timeTakenSeconds,
-      targetWpm: selectedPreset.wpm,
+      targetWpm,
       errorLimitPercent: selectedPreset.errorLimitPercent,
     });
   }, [
     screen,
-    activePassageText,
+    effectiveTestPassageText,
     submittedText,
     timeTakenSeconds,
-    selectedPreset.wpm,
+    targetWpm,
     selectedPreset.errorLimitPercent,
   ]);
 
   const handleStartTest = useCallback(() => {
-    if (!activePassageText) return;
-    setTotalDurationSeconds(calculateTotalTestSeconds(sourceTokens.length, selectedPreset.wpm));
+    if (!effectiveTestPassageText) return;
+    const durationSecs =
+      trainingMode === "typing"
+        ? Math.max(30, Math.round(durationMinutes * 60))
+        : calculateTotalTestSeconds(effectiveTestTokens.length, targetWpm);
+
+    setTotalDurationSeconds(durationSecs);
     setSubmittedText("");
     setTimeTakenSeconds(0);
     setWasAutoSubmitted(false);
     setScreen("test");
-  }, [activePassageText, selectedPreset.wpm, sourceTokens.length]);
+  }, [
+    durationMinutes,
+    effectiveTestPassageText,
+    effectiveTestTokens.length,
+    targetWpm,
+    trainingMode,
+  ]);
 
   const handleFinishTest = useCallback(
     (typedText: string, autoSubmitted: boolean, elapsedSeconds: number) => {
-      const evalSummary = evaluateTranscript({
-        expectedText: activePassageText,
+      const dual = evaluateTranscriptDual({
+        expectedText: effectiveTestPassageText,
         typedText,
         timeTakenSeconds: elapsedSeconds,
-        targetWpm: selectedPreset.wpm,
+        targetWpm,
         errorLimitPercent: selectedPreset.errorLimitPercent,
       });
+
+      const loggedScope: "attempted" | "full" = dual.hasSignificantLeftover
+        ? "attempted"
+        : "full";
+      const loggedEval =
+        loggedScope === "attempted" ? dual.attemptedPortion : dual.fullPassage;
 
       const entry: SessionHistoryItem = {
         id: `${Date.now()}`,
@@ -156,10 +199,11 @@ export default function StenoAppPage() {
           minute: "2-digit",
         }),
         mode: trainingMode,
-        examPreset: selectedPreset.shortLabel,
-        netWpm: evalSummary.netWpm,
-        errorPercent: evalSummary.errorPercentage,
-        passed: evalSummary.passed,
+        examPreset: `${selectedPreset.shortLabel.split("•")[0].trim()} • ${targetWpm} WPM`,
+        netWpm: loggedEval.netWpm,
+        errorPercent: loggedEval.errorPercentage,
+        passed: loggedEval.passed,
+        scoringScope: loggedScope,
       };
 
       const updated = [entry, ...getHistorySnapshot()].slice(0, 10);
@@ -176,10 +220,10 @@ export default function StenoAppPage() {
       setScreen("result");
     },
     [
-      activePassageText,
+      effectiveTestPassageText,
       selectedPreset.errorLimitPercent,
       selectedPreset.shortLabel,
-      selectedPreset.wpm,
+      targetWpm,
       trainingMode,
     ]
   );
@@ -210,7 +254,13 @@ export default function StenoAppPage() {
         activePassageText={activePassageText}
         sourceWordCount={sourceTokens.length}
         selectedPreset={selectedPreset}
-        onSelectedPresetIdChange={setSelectedPresetId}
+        onSelectedPresetIdChange={handleSelectPreset}
+        targetWpm={targetWpm}
+        onTargetWpmChange={setTargetWpm}
+        durationMinutes={durationMinutes}
+        onDurationMinutesChange={setDurationMinutes}
+        truncateDictationToTimer={truncateDictationToTimer}
+        onTruncateDictationToTimerChange={setTruncateDictationToTimer}
         examMode={examMode}
         onExamModeChange={setExamMode}
         voiceEngine={voiceEngine}
@@ -232,8 +282,9 @@ export default function StenoAppPage() {
         trainingMode={trainingMode}
         examMode={examMode}
         selectedPreset={selectedPreset}
-        activePassageText={activePassageText}
-        sourceTokens={sourceTokens}
+        targetWpm={targetWpm}
+        activePassageText={effectiveTestPassageText}
+        sourceTokens={effectiveTestTokens}
         totalDurationSeconds={totalDurationSeconds}
         voiceEngine={voiceEngine}
         selectedVoice={selectedVoice}
@@ -246,8 +297,9 @@ export default function StenoAppPage() {
 
   return (
     <ResultDashboard
-      result={evaluationResult!}
+      dualResult={dualEvaluationResult!}
       selectedPreset={selectedPreset}
+      targetWpm={targetWpm}
       timeTakenSeconds={timeTakenSeconds}
       wasAutoSubmitted={wasAutoSubmitted}
       onBackToSetup={() => setScreen("setup")}

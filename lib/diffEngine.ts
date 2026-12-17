@@ -662,3 +662,88 @@ export function evaluateTranscription(input: EvaluationInput): EvaluationResult 
 
 /** Alias for evaluateTranscription. */
 export const evaluateTranscript = evaluateTranscription;
+
+export interface DualEvaluationResult {
+  attemptedPortion: EvaluationResult;
+  fullPassage: EvaluationResult;
+  leftoverSourceWords: number;
+  hasSignificantLeftover: boolean;
+}
+
+/**
+ * Computes both:
+ * 1) `attemptedPortion`: evaluates only up to the last aligned source word the user typed.
+ * 2) `fullPassage`: evaluates against the entire passage (official exam rule).
+ */
+export function evaluateTranscriptDual(input: EvaluationInput): DualEvaluationResult {
+  const fullPassage = evaluateTranscription(input);
+  const expectedWords = input.expectedText.trim().split(/\s+/).filter(Boolean);
+
+  if (expectedWords.length === 0 || fullPassage.totalTypedWords === 0) {
+    return {
+      attemptedPortion: fullPassage,
+      fullPassage,
+      leftoverSourceWords: expectedWords.length,
+      hasSignificantLeftover: expectedWords.length >= 5,
+    };
+  }
+
+  // Anchor the attempted slice to the last true match (exact or half_mistake)
+  // that is NOT separated by a large gap (>= 5 consecutive omissions).
+  let sourceCursor = 0;
+  let typedCursor = 0;
+  let consecutiveOmissions = 0;
+  let lastAnchorSourceCount = 0;
+  let lastAnchorTypedCount = 0;
+
+  for (const token of fullPassage.tokens) {
+    if (token.status === "extra") {
+      typedCursor++;
+      continue;
+    }
+
+    sourceCursor++;
+    if (token.status === "omitted") {
+      consecutiveOmissions++;
+      continue;
+    }
+
+    typedCursor++;
+
+    const isTrueMatch =
+      token.status === "exact" ||
+      (token.status === "half_mistake" && token.halfMistakeKind !== "spelling");
+
+    if (isTrueMatch && consecutiveOmissions < 5) {
+      lastAnchorSourceCount = sourceCursor;
+      lastAnchorTypedCount = typedCursor;
+    }
+
+    consecutiveOmissions = 0;
+  }
+
+  const trailingTyped = Math.max(0, fullPassage.totalTypedWords - lastAnchorTypedCount);
+  const slicedCount =
+    lastAnchorSourceCount > 0
+      ? Math.min(expectedWords.length, lastAnchorSourceCount + trailingTyped)
+      : Math.min(expectedWords.length, fullPassage.totalTypedWords);
+
+  const attemptedExpectedText = expectedWords.slice(0, slicedCount).join(" ");
+  const attemptedPortion =
+    slicedCount >= expectedWords.length
+      ? fullPassage
+      : evaluateTranscription({
+          ...input,
+          expectedText: attemptedExpectedText,
+        });
+
+  const leftoverSourceWords = Math.max(0, expectedWords.length - slicedCount);
+  const hasSignificantLeftover = leftoverSourceWords > 0;
+
+  return {
+    attemptedPortion,
+    fullPassage,
+    leftoverSourceWords,
+    hasSignificantLeftover,
+  };
+}

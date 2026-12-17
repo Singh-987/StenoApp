@@ -5,8 +5,10 @@ import { PASSAGES, type Passage } from "@/data/passages";
 import { wpmToEdgeTtsRate } from "@/lib/dictationPacer";
 import { speakPhrase, type SpeechEngine } from "@/lib/speakPhrase";
 import {
+  DURATION_QUICK_OPTIONS,
   EXAM_PRESETS,
   NEURAL_VOICES,
+  SPEED_PRESET_OPTIONS,
   calculateTotalTestSeconds,
   countWords,
   formatTime,
@@ -36,6 +38,12 @@ interface SetupScreenProps {
   sourceWordCount: number;
   selectedPreset: ExamPreset;
   onSelectedPresetIdChange: (id: string) => void;
+  targetWpm: number;
+  onTargetWpmChange: (wpm: number) => void;
+  durationMinutes: number;
+  onDurationMinutesChange: (mins: number) => void;
+  truncateDictationToTimer: boolean;
+  onTruncateDictationToTimerChange: (truncate: boolean) => void;
   examMode: ExamMode;
   onExamModeChange: (mode: ExamMode) => void;
   voiceEngine: VoiceEngineMode;
@@ -65,6 +73,12 @@ export default function SetupScreen({
   sourceWordCount,
   selectedPreset,
   onSelectedPresetIdChange,
+  targetWpm,
+  onTargetWpmChange,
+  durationMinutes,
+  onDurationMinutesChange,
+  truncateDictationToTimer,
+  onTruncateDictationToTimerChange,
   examMode,
   onExamModeChange,
   voiceEngine,
@@ -107,14 +121,14 @@ export default function SetupScreen({
 
     try {
       const sampleText = speakPunctuation
-        ? `Good morning comma this is a stenography dictation voice check at ${selectedPreset.wpm} words per minute full stop`
-        : `Good morning. This is a stenography dictation voice check at ${selectedPreset.wpm} words per minute.`;
+        ? `Good morning comma this is a stenography dictation voice check at ${targetWpm} words per minute full stop`
+        : `Good morning. This is a stenography dictation voice check at ${targetWpm} words per minute.`;
 
       await speakPhrase({
         text: sampleText,
         voice: selectedVoice,
-        rate: wpmToEdgeTtsRate(selectedPreset.wpm),
-        wpm: selectedPreset.wpm,
+        rate: wpmToEdgeTtsRate(targetWpm),
+        wpm: targetWpm,
         signal: controller.signal,
         forceBrowserFallback: voiceEngine === "browser",
         onEngineSelected: (engine) => setPreviewEngine(engine),
@@ -145,7 +159,7 @@ export default function SetupScreen({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           examType: aiExamStyle,
-          wpm: selectedPreset.wpm,
+          wpm: targetWpm,
           durationMinutes: aiDurationMins,
           topic: aiTopic,
         }),
@@ -177,6 +191,15 @@ export default function SetupScreen({
   };
 
   const aiWordCount = countWords(aiPassageText);
+  const maxDictationWords = Math.max(10, Math.round(durationMinutes * targetWpm));
+  const exceedsTimerWords = trainingMode === "dictation" && sourceWordCount > maxDictationWords;
+  const effectiveDictationWords =
+    exceedsTimerWords && truncateDictationToTimer ? maxDictationWords : sourceWordCount;
+
+  const estimatedTimerSeconds =
+    trainingMode === "typing"
+      ? Math.max(30, Math.round(durationMinutes * 60))
+      : calculateTotalTestSeconds(effectiveDictationWords, targetWpm);
 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 flex items-center justify-center px-4 py-10">
@@ -190,7 +213,7 @@ export default function SetupScreen({
             Configure Dictation &amp; Transcription Test
           </h1>
           <p className="text-sm text-slate-400">
-            Select a passage, generate an AI exam drill, choose your exam standard, and track recent sessions.
+            Select a passage, customize speed &amp; duration, and track your diagnostic progress.
           </p>
         </header>
 
@@ -216,7 +239,7 @@ export default function SetupScreen({
                 </span>
               </div>
               <p className="mt-1.5 text-xs text-slate-400">
-                Source text is hidden. Listen to Indian Neural audio dictation at your chosen WPM, take shorthand notes, and transcribe.
+                Source text is hidden. Listen to audio dictation at your chosen WPM, take shorthand notes, and transcribe.
               </p>
             </button>
 
@@ -348,7 +371,7 @@ export default function SetupScreen({
 
                 <div className="space-y-1.5">
                   <label htmlFor="ai-duration" className="block text-xs font-medium text-slate-300">
-                    Duration ({selectedPreset.wpm} WPM • ~{Math.min(1000, Math.max(150, selectedPreset.wpm * aiDurationMins))} words)
+                    Generation Length ({targetWpm} WPM • ~{Math.min(1000, Math.max(150, targetWpm * aiDurationMins))} words)
                   </label>
                   <select
                     id="ai-duration"
@@ -411,9 +434,11 @@ export default function SetupScreen({
           )}
         </section>
 
-        {/* 3. Exam Preset Selector */}
-        <section className="space-y-3">
-          <label className="block text-sm font-medium text-slate-200">3. Exam Preset</label>
+        {/* 3. Exam Preset & Custom Speed (WPM) */}
+        <section className="space-y-4">
+          <label className="block text-sm font-medium text-slate-200">
+            3. Exam Preset &amp; Speed (WPM)
+          </label>
           <div className="grid gap-2.5">
             {EXAM_PRESETS.map((preset) => {
               const isSelected = preset.id === selectedPreset.id;
@@ -440,14 +465,154 @@ export default function SetupScreen({
               );
             })}
           </div>
+
+          {/* Custom Speed (WPM) */}
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <div className="text-xs font-semibold text-slate-200">
+                  Custom Speed (WPM)
+                </div>
+                <p className="text-[11px] text-slate-400">
+                  Adjust dictation pace &amp; word budget in steps of 5 WPM.
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <input
+                  aria-label="Custom Speed WPM"
+                  type="number"
+                  min={30}
+                  max={150}
+                  step={5}
+                  value={targetWpm}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (!Number.isNaN(val)) {
+                      onTargetWpmChange(Math.min(150, Math.max(30, val)));
+                    }
+                  }}
+                  className="w-20 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-right text-sm font-mono font-semibold text-indigo-300 focus:border-indigo-500 focus:outline-none"
+                />
+                <span className="text-xs text-slate-400">WPM</span>
+              </div>
+            </div>
+
+            <input
+              aria-label="Speed Slider"
+              type="range"
+              min={40}
+              max={120}
+              step={5}
+              value={Math.min(120, Math.max(40, targetWpm))}
+              onChange={(e) => onTargetWpmChange(Number(e.target.value))}
+              className="w-full accent-indigo-500 cursor-pointer"
+            />
+
+            <div className="flex flex-wrap gap-1.5">
+              {SPEED_PRESET_OPTIONS.map((wpmOpt) => (
+                <button
+                  key={wpmOpt}
+                  type="button"
+                  onClick={() => onTargetWpmChange(wpmOpt)}
+                  className={`rounded-lg px-2.5 py-1 text-[11px] font-mono transition cursor-pointer ${
+                    targetWpm === wpmOpt
+                      ? "bg-indigo-600 text-white font-semibold"
+                      : "bg-slate-900 text-slate-400 border border-slate-800 hover:text-slate-200"
+                  }`}
+                >
+                  {wpmOpt}
+                </button>
+              ))}
+            </div>
+          </div>
         </section>
 
-        {/* 4. Dictation Playback Rules & Indian Neural Voice (only for Steno Dictation Mode) */}
+        {/* 4. Custom Timer / Duration Controls (for Both Modes) */}
+        <section className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-sm font-medium text-slate-200">
+              4. Duration (Minutes)
+            </label>
+            <span className="text-xs text-slate-400">
+              {trainingMode === "dictation"
+                ? `Target dictation: ~${maxDictationWords} words`
+                : `Exact countdown: ${formatTime(Math.max(30, Math.round(durationMinutes * 60)))}`}
+            </span>
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-4 space-y-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {DURATION_QUICK_OPTIONS.map((mins) => (
+                <button
+                  key={mins}
+                  type="button"
+                  onClick={() => onDurationMinutesChange(mins)}
+                  className={`rounded-xl px-3.5 py-2 text-xs font-medium transition cursor-pointer ${
+                    durationMinutes === mins
+                      ? "bg-indigo-600 text-white font-semibold"
+                      : "bg-slate-900 text-slate-300 border border-slate-800 hover:border-slate-700"
+                  }`}
+                >
+                  {mins} {mins === 1 ? "min" : "mins"}
+                </button>
+              ))}
+
+              <div className="ml-auto flex items-center gap-2">
+                <span className="text-xs text-slate-400">Custom:</span>
+                <input
+                  aria-label="Custom Duration Minutes"
+                  type="number"
+                  min={0.5}
+                  max={30}
+                  step={0.5}
+                  value={durationMinutes}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    if (!Number.isNaN(val) && val > 0) {
+                      onDurationMinutesChange(Math.min(30, Math.max(0.5, val)));
+                    }
+                  }}
+                  className="w-20 rounded-lg border border-slate-700 bg-slate-900 px-2.5 py-1.5 text-right text-sm font-mono font-semibold text-emerald-300 focus:border-indigo-500 focus:outline-none"
+                />
+                <span className="text-xs text-slate-400">min</span>
+              </div>
+            </div>
+
+            {exceedsTimerWords && (
+              <div className="flex items-center justify-between gap-3 pt-2 border-t border-slate-800/80">
+                <p className="text-xs text-slate-300">
+                  Selected passage has <span className="font-mono text-white">{sourceWordCount}</span> words, which exceeds{" "}
+                  <span className="font-mono text-indigo-300">
+                    {durationMinutes}m × {targetWpm} WPM = {maxDictationWords}
+                  </span>{" "}
+                  words. Truncate dictation to fit timer?
+                </p>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={truncateDictationToTimer}
+                  onClick={() => onTruncateDictationToTimerChange(!truncateDictationToTimer)}
+                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors ${
+                    truncateDictationToTimer ? "bg-indigo-600" : "bg-slate-700"
+                  }`}
+                >
+                  <span
+                    className={`pointer-events-none inline-block h-5 w-5 transform rounded-full bg-white shadow transition ${
+                      truncateDictationToTimer ? "translate-x-5" : "translate-x-0"
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* 5. Dictation Playback Rules & Voice Settings (only for Steno Dictation Mode) */}
         {trainingMode === "dictation" && (
           <>
             <section className="space-y-3">
               <label className="block text-sm font-medium text-slate-200">
-                4. Dictation Playback Rules
+                5. Dictation Playback Rules
               </label>
               <div className="grid sm:grid-cols-2 gap-3">
                 <button
@@ -482,11 +647,11 @@ export default function SetupScreen({
               </div>
             </section>
 
-            {/* 5. Voice Settings & Exam Punctuation Cues */}
+            {/* 6. Voice Settings & Exam Punctuation Cues */}
             <section className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label htmlFor="setup-neural-voice" className="block text-sm font-medium text-slate-200">
-                  5. Voice Settings
+                  6. Voice Settings
                 </label>
                 {previewEngine && (
                   <span
@@ -501,7 +666,6 @@ export default function SetupScreen({
                 )}
               </div>
 
-              {/* Voice Engine Toggle */}
               <div className="grid sm:grid-cols-2 gap-2.5">
                 <button
                   type="button"
@@ -565,7 +729,6 @@ export default function SetupScreen({
 
               {voiceTestError && <p className="text-xs text-rose-400">{voiceTestError}</p>}
 
-              {/* Speak Punctuation Cues Toggle */}
               <div className="flex items-center justify-between rounded-xl border border-slate-800 bg-slate-950/70 px-4 py-3">
                 <div className="pr-4">
                   <div className="text-sm font-medium text-slate-200">
@@ -599,9 +762,9 @@ export default function SetupScreen({
         <div className="pt-2 flex items-center justify-between gap-4 border-t border-slate-800">
           <p className="text-xs text-slate-400">
             {activePassageText
-              ? `Estimated test timer: ${formatTime(
-                  calculateTotalTestSeconds(sourceWordCount, selectedPreset.wpm)
-                )}`
+              ? trainingMode === "typing"
+                ? `Typing countdown timer: ${formatTime(estimatedTimerSeconds)}`
+                : `Dictating ${effectiveDictationWords} words at ${targetWpm} WPM • Total timer: ${formatTime(estimatedTimerSeconds)}`
               : "Enter, select, or generate a passage to begin."}
           </p>
           <button
@@ -655,7 +818,12 @@ export default function SetupScreen({
                         {item.netWpm}
                       </td>
                       <td className="px-3.5 py-2.5 text-right font-mono">
-                        {item.errorPercent.toFixed(2)}%
+                        <span>{item.errorPercent.toFixed(2)}%</span>
+                        {item.scoringScope && (
+                          <span className="ml-1.5 text-[10px] text-slate-500">
+                            ({item.scoringScope === "attempted" ? "Typed" : "Full"})
+                          </span>
+                        )}
                       </td>
                       <td className="px-3.5 py-2.5 text-right">
                         <span

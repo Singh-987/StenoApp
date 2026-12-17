@@ -26,6 +26,7 @@ interface SkillTestWorkspaceProps {
   trainingMode: TrainingMode;
   examMode: ExamMode;
   selectedPreset: ExamPreset;
+  targetWpm: number;
   activePassageText: string;
   sourceTokens: WordToken[];
   totalDurationSeconds: number;
@@ -40,6 +41,7 @@ export default function SkillTestWorkspace({
   trainingMode,
   examMode,
   selectedPreset,
+  targetWpm,
   activePassageText,
   sourceTokens,
   totalDurationSeconds,
@@ -73,8 +75,8 @@ export default function SkillTestWorkspace({
   const typedWordCount = useMemo(() => countWords(typedText), [typedText]);
 
   const dictationPlan = useMemo(
-    () => formatForExamDictation(activePassageText, selectedPreset.wpm, speakPunctuation),
-    [activePassageText, selectedPreset.wpm, speakPunctuation]
+    () => formatForExamDictation(activePassageText, targetWpm, speakPunctuation),
+    [activePassageText, targetWpm, speakPunctuation]
   );
 
   const voiceLabel = useMemo(
@@ -189,7 +191,7 @@ export default function SkillTestWorkspace({
           text: phrase.ttsText,
           voice: selectedVoice,
           rate: dictationPlan.ttsRate,
-          wpm: selectedPreset.wpm,
+          wpm: targetWpm,
           signal: controller.signal,
           prefetched,
           forceBrowserFallback: useBrowserDirectly,
@@ -240,7 +242,7 @@ export default function SkillTestWorkspace({
       dictationPlan.phrases,
       dictationPlan.ttsRate,
       ensurePrefetched,
-      selectedPreset.wpm,
+      targetWpm,
       selectedVoice,
       stopAudioPlayback,
       voiceEngine,
@@ -350,7 +352,7 @@ export default function SkillTestWorkspace({
         <div className="mx-auto max-w-5xl flex flex-wrap items-center justify-between gap-4">
           <div className="flex flex-wrap items-center gap-2.5">
             <span className="rounded-lg bg-indigo-500/15 border border-indigo-500/30 px-3 py-1 text-xs font-semibold text-indigo-300">
-              {selectedPreset.shortLabel}
+              {selectedPreset.shortLabel.split("•")[0].trim()} • {targetWpm} WPM
             </span>
             {trainingMode === "dictation" ? (
               <span
@@ -420,9 +422,9 @@ export default function SkillTestWorkspace({
                 </div>
                 <p className="text-xs text-slate-400">
                   {dictationStatus === "idle"
-                    ? `Ready: ${totalPhrases} sentence chunks pre-buffering at ${selectedPreset.wpm} WPM. Press Play to start dictation & timer.`
+                    ? `Ready: ${totalPhrases} sentence chunks pre-buffering at ${targetWpm} WPM. Press Play to start dictation & timer.`
                     : dictationStatus === "playing"
-                    ? `Dictating chunk ${currentPhraseIdx + 1} of ${totalPhrases} • ${selectedPreset.wpm} WPM Exam Pace`
+                    ? `Dictating chunk ${currentPhraseIdx + 1} of ${totalPhrases} • ${targetWpm} WPM Exam Pace`
                     : dictationStatus === "paused"
                     ? `Paused at chunk ${currentPhraseIdx + 1} of ${totalPhrases}.`
                     : "Dictation completed. Continue transcribing before the timer expires."}

@@ -1,12 +1,15 @@
 "use client";
 
-import React from "react";
-import { type DiffToken, type EvaluationResult } from "@/lib/diffEngine";
+import React, { useState } from "react";
+import { type DiffToken, type DualEvaluationResult } from "@/lib/diffEngine";
 import { formatTime, type ExamPreset } from "@/lib/stenoConfig";
 
+type ResultScopeTab = "attempted" | "full";
+
 interface ResultDashboardProps {
-  result: EvaluationResult;
+  dualResult: DualEvaluationResult;
   selectedPreset: ExamPreset;
+  targetWpm: number;
   timeTakenSeconds: number;
   wasAutoSubmitted: boolean;
   onBackToSetup: () => void;
@@ -91,13 +94,21 @@ function renderDiffToken(token: DiffToken, idx: number) {
 }
 
 export default function ResultDashboard({
-  result,
+  dualResult,
   selectedPreset,
+  targetWpm,
   timeTakenSeconds,
   wasAutoSubmitted,
   onBackToSetup,
   onPracticeAgain,
 }: ResultDashboardProps) {
+  const [activeTab, setActiveTab] = useState<ResultScopeTab>(() =>
+    dualResult.hasSignificantLeftover ? "attempted" : "full"
+  );
+
+  const result =
+    activeTab === "attempted" ? dualResult.attemptedPortion : dualResult.fullPassage;
+
   return (
     <main className="min-h-screen bg-slate-950 text-slate-100 px-4 py-8 sm:py-10">
       <div className="mx-auto w-full max-w-5xl rounded-2xl border border-slate-800 bg-slate-900/90 shadow-2xl p-6 sm:p-8 space-y-6">
@@ -111,10 +122,78 @@ export default function ResultDashboard({
             </div>
             <h1 className="text-2xl font-semibold text-white">Diagnostic Result Dashboard</h1>
             <p className="text-sm text-slate-400">
-              {selectedPreset.shortLabel} • {result.totalSourceWords} source words evaluated
+              {selectedPreset.shortLabel} (Target {targetWpm} WPM) • {result.totalSourceWords} source words evaluated
             </p>
           </div>
         </header>
+
+        {/* Dual Evaluation Toggle + Side-by-Side Comparison Strip */}
+        <section className="space-y-3">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 rounded-xl bg-slate-950 p-1.5 border border-slate-800">
+            <button
+              type="button"
+              onClick={() => setActiveTab("attempted")}
+              className={`rounded-lg py-2.5 px-4 text-xs sm:text-sm font-medium transition cursor-pointer flex items-center justify-between gap-2 ${
+                activeTab === "attempted"
+                  ? "bg-indigo-600 text-white shadow"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span>Typed Portion Only (Recommended for Early Submit)</span>
+              <span className="font-mono text-xs opacity-90">
+                {dualResult.attemptedPortion.errorPercentage.toFixed(2)}%
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("full")}
+              className={`rounded-lg py-2.5 px-4 text-xs sm:text-sm font-medium transition cursor-pointer flex items-center justify-between gap-2 ${
+                activeTab === "full"
+                  ? "bg-indigo-600 text-white shadow"
+                  : "text-slate-400 hover:text-slate-200"
+              }`}
+            >
+              <span>Full Passage (Exam Rule)</span>
+              <span className="font-mono text-xs opacity-90">
+                {dualResult.fullPassage.errorPercentage.toFixed(2)}%
+              </span>
+            </button>
+          </div>
+
+          {/* Compact Side-by-Side Comparison Strip */}
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 rounded-xl border border-slate-800 bg-slate-950/60 px-4 py-3 text-xs">
+            <div className="flex items-center justify-between sm:block">
+              <span className="text-slate-400">Typed Only Error %</span>
+              <div className="font-mono font-semibold text-sm text-indigo-300 sm:mt-0.5">
+                {dualResult.attemptedPortion.errorPercentage.toFixed(2)}%{" "}
+                <span className="text-[11px] font-normal text-slate-500">
+                  ({dualResult.attemptedPortion.totalSourceWords}w)
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between sm:block">
+              <span className="text-slate-400">Full Passage Error %</span>
+              <div className="font-mono font-semibold text-sm text-slate-200 sm:mt-0.5">
+                {dualResult.fullPassage.errorPercentage.toFixed(2)}%{" "}
+                <span className="text-[11px] font-normal text-slate-500">
+                  ({dualResult.fullPassage.totalSourceWords}w)
+                </span>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between sm:block">
+              <span className="text-slate-400">Untyped Leftover Words</span>
+              <div className="font-mono font-semibold text-sm text-amber-300 sm:mt-0.5">
+                {dualResult.leftoverSourceWords}{" "}
+                <span className="text-[11px] font-normal text-slate-500">
+                  {dualResult.leftoverSourceWords === 0 ? "(completed)" : "(excluded in Typed Only)"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </section>
 
         {/* Pass / Fail Banner */}
         <section
@@ -154,7 +233,7 @@ export default function ResultDashboard({
               <span className="font-mono font-semibold text-white">
                 {result.totalSourceWords}
               </span>{" "}
-              source words.
+              evaluated source words.
             </p>
           </div>
 
@@ -263,7 +342,7 @@ export default function ResultDashboard({
         <section className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <h2 className="text-sm font-semibold text-slate-200">
-              Word-by-Word Diagnostic Comparison
+              Word-by-Word Diagnostic Comparison ({activeTab === "attempted" ? "Typed Portion Only" : "Full Passage"})
             </h2>
             <div className="flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
               <span className="inline-flex items-center gap-1.5">
